@@ -1,70 +1,95 @@
-# Architecture — DairyFlow Kenya
+# DairyFlow Kenya — architecture and current state
 
-## Stack
-- **App:** TanStack Start v1 (React 19, TanStack Router, Vite), TypeScript strict, Tailwind CSS v4 + shadcn/ui.
-- **Runtime/hosting:** Cloudflare Workers (SSR + server functions). Not yet deployed.
-- **Primary database & auth:** the existing external Supabase project **"Dairy Management Platform"** (ref `pomkqphxbtbdfjpwytfo`, region ap-south-1). Postgres + Supabase Auth + Row Level Security. No Lovable Cloud, Firebase or D1.
-- **Source control:** GitHub `mfaustinee/Milk-Mgt-App` (connection pending, see below).
+## 1. Product direction
 
-## Tenant isolation
-- Every tenant-owned row carries `business_id`; outlet-scoped rows also carry `outlet_id`.
-- RLS is **enabled (and forced) on every exposed tenant table**; a table without policies is unreachable, never open. Policies constrain both `business_id` and, where present, `outlet_id` to the caller's memberships, resolved from `auth.uid()` against the server-maintained `memberships` / `user_outlets` tables.
-- Authorization never reads `user_metadata` (user-editable) or any client-supplied claim. Only `auth.uid()` and server-written membership rows count; `app_metadata` is not used as a role source either, so there is one source of truth.
+DairyFlow Kenya is intended to be a multi-tenant SaaS platform for independent dairy businesses in Kenya. It must support different dairy business models, multiple named outlets, and central collection, direct-to-outlet delivery and hybrid milk flows.
 
-### Authorization helper functions
-- Prefer plain policy expressions or `SECURITY INVOKER` functions (e.g. an `EXISTS` subquery on `memberships` where the member can read their own membership rows). Use `SECURITY DEFINER` only where invoker rights would cause RLS recursion or need access the caller must not have.
-- Any `SECURITY DEFINER` helper (candidates: `is_business_member(business_id)`, `has_outlet_access(outlet_id)`, `has_role(business_id, role)`):
-  - lives in a **private, non-exposed schema** (e.g. `app_private`), never `public`; that schema is not in the API's exposed schemas and `USAGE` is granted only to roles that need it;
-  - declares a fixed `SET search_path = ''` and schema-qualifies every reference;
-  - checks `auth.uid()` explicitly inside the body (returns false when null) and only ever answers about the calling user — it takes no user id parameter;
-  - is `STABLE`, returns only a boolean, and owned by a dedicated non-superuser role where possible;
-  - has `EXECUTE` revoked from `PUBLIC` and `anon`, and granted narrowly (normally only `authenticated`).
-- Every function is reviewed before merge for RLS bypass: what rows it can read/write with definer rights, whether any input can widen that, and whether it can leak existence of other tenants' data.
-- Roles live in a separate `memberships` table (never on a profile row). Platform Administrator is a platform-level grant, not tenant-assignable.
-- Server functions never trust client-supplied `business_id`/`outlet_id`: they resolve the caller from the verified Supabase JWT, then check membership server-side; RLS is the second wall.
-- **No service-role key by default.** Normal app operations run as the signed-in user so RLS applies. A service-role key is added only if a specific trusted server-side operation is identified that cannot run under user RLS; it would then be documented here, kept in server-only code (`*.server.ts`), and never reach the browser.
+The complete product scope is documented in the Product Blueprint and Technical Master Specification PDFs previously supplied to the project owner. This repository contains only the initial application foundation.
 
-## Module boundaries (planned order)
-1. Business setup & outlets 2. Users/roles 3. Suppliers + Milk reception & quality 4. Inventory, production (versioned recipes, batch snapshots) & transfers 5. Sales/POS (cash & M-Pesa; **no customer credit**) 6. Purchases (walk-in suppliers allowed; optional approval) & expenses 7. Petty cash (dedicated float; **no imprest**) & accounting 8. Dashboards/reports & audit trail 9. Offline PWA & sync.
+## 2. Current technology architecture
 
-Each module owns its tables and `src/lib/<module>/*.functions.ts`; modules talk to finance only through a **posting service** that writes balanced journal entries.
+- **Web application:** TanStack Start, React 19, TypeScript, Vite 8, Tailwind CSS v4.
+- **Primary database and authentication:** the existing external Supabase project, ref `pomkqphxbtbdfjpwytfo`.
+- **Hosting target:** Cloudflare Workers; not yet deployed.
+- **Source control:** GitHub repository `mfaustinee/Milk-Mgt-App`.
+- **Package management:** Bun; `bun.lock` is committed.
 
-## Accounting
-- Double-entry from day one: `accounts`, `journal_entries`, `journal_lines` (sum debits = sum credits, enforced by a constraint trigger).
-- Accrual basis default; cash-basis reports derived from settlement data.
-- Posted records are immutable: corrections are reversal/adjusting entries. Price, product and recipe snapshots are stored on each transaction line.
-- Append-only `audit_log` (insert-only via trigger; no update/delete grants).
+No Firebase, Lovable Cloud database or Cloudflare D1 is the primary database.
 
-## Offline & sync
-- PWA with an IndexedDB outbox per device. Each operation has a client-generated UUID → idempotent upsert on the server.
-- Server is the source of truth; local data is a working queue, never presented as shared.
-- Conflicts (e.g. edits to the same master record) are detected by row version and surfaced to the user for explicit resolution; posted transactions never merge silently.
-- Service worker only on the published app, never in preview.
+## 3. Live Supabase foundation (previously verified)
 
-## Current state
-- UI shell, dashboard, setup, outlets, users & roles screens, module placeholders.
-- All data is **local demo state** in browser localStorage (`src/lib/demo-store.tsx`), clearly labelled; it is not migrated.
+The existing Supabase database contains the foundational tables:
+- `profiles`
+- `businesses`
+- `business_activities`
+- `outlets`
+- `memberships`
+- `user_outlets`
+- `audit_log`
 
-## Pending connections
-### External Supabase (needed before any database work)
-Set in Lovable → Project Settings → Secrets (server-side):
-- `SUPABASE_URL` = `https://pomkqphxbtbdfjpwytfo.supabase.co`
-- `SUPABASE_PUBLISHABLE_KEY` (anon/publishable key — safe for browser too)
-Browser config: `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`.
-Supabase Auth: add the preview and future production URLs to Auth → URL configuration (redirect URLs).
+RLS was enabled and forced on all seven tables. Policies and narrow grants were applied, audit triggers were created, and a `create_business` RPC was verified. The last recorded verification found zero business, test or production rows. This is a historical verification snapshot; inspect the live project before relying on it.
 
-### GitHub
-Connect via Lovable Project Settings → Git. Note: Lovable's Git sync creates a **new** repository; it cannot link an existing one. Options: let it create a new repo, or delete/rename the empty `Milk-Mgt-App` first and use that name.
+**Important migration gap:** the source snapshot includes `supabase/config.toml`, but does not include the SQL migration files that produced the live foundation. Codex must inspect the live Supabase migration history and schema, recover or reconstruct a checked-in baseline migration safely, and avoid replaying existing DDL against the live database. Do not reset the project.
 
-### Cloudflare
-No resources created yet. The app builds for Cloudflare Workers; deployment target to be decided (Lovable publish vs own Cloudflare account).
+## 4. Current application implementation
 
-## Proposed first migration (for review — NOT run)
-1. `businesses` (id, name, kra_pin, county, phone, currency default 'KES', timezone default 'Africa/Nairobi', created_at)
-2. `business_activities` (business_id, activity enum)
-3. `outlets` (id, business_id, name, location, activity, status enum active|inactive|archived; no hard delete with history — enforced by FK `ON DELETE RESTRICT` from transactions)
-4. `profiles` (user_id → auth.users, full_name, phone)
-5. `app_role` enum + `memberships` (user_id, business_id, role) + `user_outlets` (user_id, outlet_id; trigger ensures outlet.business_id matches membership)
-6. `platform_admins` (user_id)
-7. `app_private` schema (not exposed) holding any authorization helpers, following the rules in *Authorization helper functions* (`SECURITY INVOKER` preferred; `SECURITY DEFINER` only where justified, fixed `search_path`, explicit `auth.uid()` check, `EXECUTE` granted only to `authenticated`)
-8. `ENABLE` + `FORCE ROW LEVEL SECURITY` and policies on every exposed table, scoped by `business_id` / `outlet_id` via memberships; explicit GRANTs; `audit_log` (append-only) with triggers on the above.
+Included in the source:
+- Supabase browser and server client wrappers.
+- Authentication routes and middleware.
+- Tenant context and membership/business loading.
+- Business setup using the `create_business` RPC.
+- Outlet management using Supabase-backed operations.
+- Foundational domain types, rules, routing and tests.
+- Shared UI component library.
+
+Needs verification or implementation:
+- Full signup/login/password-reset/session lifecycle and production auth testing.
+- Cache clearing on sign-out and account/business switching.
+- Complete server-side authorization and RLS alignment for every data operation.
+- Users & Roles: currently demo/local only; no real invitations or membership creation.
+- Secure invitation acceptance, expiry/revocation, outlet assignment, role changes and audit trail.
+- Dairy operations, inventory, purchasing, POS, accounting, petty cash, production and reporting modules.
+- Offline-first synchronization and device authorization.
+- Production monitoring, backups, recovery, CI and deployment configuration.
+
+## 5. Privileged server client warning
+
+`src/integrations/supabase/client.server.ts` creates a server-side client using `SUPABASE_SERVICE_ROLE_KEY`. This key bypasses RLS. The module must remain server-only; do not import it into browser-reachable modules, route components, or client bundles. Review all `supabaseAdmin` call sites, and prefer authenticated user-scoped clients and narrow database functions wherever possible. Do not add service-role access merely to bypass current authorization restrictions.
+
+The browser client currently has the project URL and Supabase publishable key in its generated source. Publishable keys are not secrets; RLS is the security boundary.
+
+## 6. Tenant security model
+
+- The authenticated identity and server-controlled membership determine the tenant.
+- Business/outlet IDs supplied by the browser are selectors, not proof of authorization.
+- Business users must never cross tenant boundaries.
+- Roles must not be read from user-editable metadata.
+- Platform Administrator is never assignable by business administrators.
+- RLS, narrow grants and explicit server-side authorization must agree.
+- Prefer SECURITY INVOKER. Any SECURITY DEFINER function needs a private schema, fixed empty search_path, qualified references, explicit auth.uid() checks and narrow execute grants.
+- No routine platform-admin access to tenant financial or operational records.
+
+## 7. Product rules that must be preserved
+
+- Multiple independent businesses, one or multiple named outlets per business.
+- Outlet membership assignments are confined to one business.
+- Support central collection, direct deliveries and hybrid distribution.
+- Full double-entry accounting architecture from the beginning; accrual default and optional cash-basis reports.
+- Dedicated petty cash module; do not introduce imprest requests, advances, surrender or imprest reports.
+- Purchases without permanent supplier accounts; optional requisition and approval workflow.
+- Standard recipes plus authorized batch-specific changes with historical recipe and quantity snapshots.
+- Posted transactions are reversed/adjusted, not deleted; outlets with history are archived.
+
+## 8. Delivery status and next engineering gates
+
+No production deployment has been made. The source migration to GitHub is a snapshot, not a claim that the app builds or is production-ready.
+
+Before feature development:
+1. Verify every source file against the original Lovable commit.
+2. Install from the committed lockfile.
+3. Run lint, tests, typecheck and production build; capture exact output.
+4. Inspect auth/session and tenant authorization paths.
+5. Inspect live Supabase schema, policies, grants, functions and migration history.
+6. Add tests for tenant isolation and critical transaction boundaries.
+7. Create versioned migrations and CI checks.
+8. Only then begin the next implementation phase and prepare a separately reviewed deployment.
