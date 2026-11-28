@@ -1,38 +1,40 @@
-<!-- LOVABLE:BEGIN -->
-> [!IMPORTANT]
-> This project is connected to [Lovable](https://lovable.dev). Avoid rewriting
-> published git history — force pushing, or rebasing/amending/squashing commits
-> that are already pushed — as it rewrites history on Lovable's side and the
-> user will likely lose their project history.
->
-> Commits you push to the connected branch sync back to Lovable and show up in
-> the editor, so keep the branch in a working state.
+# DairyFlow Kenya — Codex instructions
 
-## What Lovable manages
+The GitHub repository is the source of truth. Develop directly in this repository; Lovable is no longer the primary coding environment.
 
-Rules outside this block are the project's own. Change the pieces below in
-Lovable, not by hand. With the [Lovable MCP](https://mcp.lovable.dev)
-connected, `send_message` asks Lovable to do it; otherwise ask the user to
-use the editor.
+## Mandatory before work
+- Read `CODEX_HANDOFF.md`, `README.md`, and `ARCHITECTURE.md`.
+- Verify the current source tree and live Supabase state. Some docs may be stale.
+- Preserve existing UI, routes, data flows and security boundaries unless a specific change requires otherwise.
 
-- **Database.** Do not add or edit `supabase/migrations/` or `drizzle/`.
-  Ask Lovable to change the schema.
-- **Generated files.** Do not edit a file whose header says it is automatically
-  generated.
-- **AI gateway.** Keep model calls on Lovable's gateway, and keep
-  `LOVABLE_API_KEY` out of browser code.
-- **Connectors.** Lovable provides native connectors. `list_connectors` shows
-  which are enabled; `add_connector` only returns the dashboard link. When a
-  connector is enabled, calls go through the connector gateway and need
-  `LOVABLE_API_KEY`. When Lovable does not provide one, users can bring their
-  own key and store it in Secrets.
-- **Secrets.** Lovable manages them. Do not put secret values in the repo.
-<!-- LOVABLE:END -->
+## Stack and backend
+- TanStack Start + React + TypeScript + Vite + Tailwind.
+- Supabase project ref `pomkqphxbtbdfjpwytfo` is the existing primary database/auth provider.
+- Do not introduce Firebase, Lovable Cloud database, or D1 as primary storage.
+- Never commit secrets. Use ignored local env files and keep `.env.example` names-only.
+- Never expose a Supabase service-role key to client code.
 
-## Project rules
-- Primary DB is the user's external Supabase project (ref pomkqphxbtbdfjpwytfo); never enable Lovable Cloud — user requirement.
-- No migrations until the user approves the plan in ARCHITECTURE.md — user requirement.
-- Domain types/rules live in `src/lib/domain/`; pure, unit-tested in `src/test/` — keeps business rules testable without a DB.
-- `src/lib/demo-store.tsx` is labelled local demo state only; replace with Supabase-backed server functions per module, never extend into a real store — avoids presenting local data as shared.
-- Module placeholders render via `src/routes/$module.tsx` from `MODULES` in `src/lib/domain/modules.ts`; give a module its own route file when it gets real screens — one source for nav.
-- Posted transactions are reversed/adjusted, never deleted; outlets with history are archived — audit integrity.
+## Security
+- Enforce tenant isolation server-side and through RLS. Never trust browser-supplied business/outlet identifiers.
+- Roles are server-controlled membership records, not user metadata.
+- Never grant business administrators platform-administrator rights.
+- Do not weaken RLS or broad table grants to make UI features work.
+- Prefer SECURITY INVOKER. SECURITY DEFINER helpers require private schema, fixed empty search_path, qualified references, explicit auth.uid() checks and narrow execute grants.
+- No routine platform-admin access to private tenant financial or operational records.
+- Posted transactions are reversed/adjusted, not deleted. Historical outlets are archived.
+
+## Product decisions that must not regress
+- Independent multi-tenant businesses; multiple named outlets; users assigned only to outlets within their business.
+- Central collection, direct delivery to outlets, and hybrid milk flows.
+- Full double-entry accounting architecture; accrual default; optional cash-basis reports.
+- Petty cash is included. Imprest workflows are excluded.
+- Purchases can be recorded without permanent supplier accounts; requisition/approval is optional per business.
+- Standard recipes and authorized batch-specific adjustments, with immutable batch history.
+- Do not treat the Users & Roles demo screen as a real invitation/membership system.
+
+## Engineering discipline
+- Use feature branches and focused commits.
+- Add tests for changes, especially authorization, tenant isolation and accounting transactions.
+- Run and report exact lint, test, typecheck and production-build results.
+- Never claim a build, test, security check or deployment unless it actually ran.
+- Do not run destructive SQL or deploy without an explicit reviewed release plan.
